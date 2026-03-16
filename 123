@@ -1,0 +1,511 @@
+local getgenv = getgenv or function() return _G end
+if getgenv().XenoDXCleanup then pcall(getgenv().XenoDXCleanup) end
+
+local connections = {}
+getgenv().XenoDXCleanup = function()
+    for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+    local function cleanESP(cache)
+        if cache then for _, x in pairs(cache) do
+            if type(x) == "table" then
+                if x.L then for _, l in pairs(x.L) do pcall(function() l:Remove() end) end end
+                if x.A then pcall(function() x.A:Remove() end) end
+                if x.N then pcall(function() x.N:Remove() end) end
+            end
+        end end
+    end
+    cleanESP(getgenv().XBoxESP); cleanESP(getgenv().XAdvESP)
+    local function killGui(name)
+        pcall(function() local p = gethui and gethui() or game:GetService("CoreGui"); local g = p:FindFirstChild(name); if g then g:Destroy() end end)
+        pcall(function() local pg = game:GetService("Players").LocalPlayer.PlayerGui; local g = pg:FindFirstChild(name); if g then g:Destroy() end end)
+    end
+    killGui("DXPanel"); killGui("DXFovCircle")
+    pcall(function() game:GetService("RunService"):UnbindFromRenderStep("DXAimbotLock") end)
+end
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then Players:GetPropertyChangedSignal("LocalPlayer"):Wait(); LocalPlayer = Players.LocalPlayer end
+
+local S = {
+    BoxESP=false, BoxCol=Color3.new(1,1,1), SkeletonESP=false, SkelCol=Color3.new(1,1,1),
+    AccurateHead=false, AccCol=Color3.new(1,1,1), NormalHead=false, NormCol=Color3.new(1,1,1),
+    Aimbot=false, AimbotPart="Head", AimKey=Enum.UserInputType.MouseButton2,
+    Smoothness=0.5, AimOffset=0, ShowFov=false, FovRadius=100,
+    Triggerbot=false, TriggerKey=Enum.KeyCode.T, TriggerAlwaysOn=false, TriggerDelay=50,
+    -- HUD colors
+    HudBg=Color3.fromRGB(20,20,20), HudBar=Color3.fromRGB(30,30,30),
+    HudTabs=Color3.fromRGB(23,23,23), HudAccent=Color3.fromRGB(0,170,255),
+    NoRecoil=false, NoSpread=false,
+    HealthESP=false, HealthCol=Color3.new(1,1,1),
+    HudFov=Color3.new(1,1,1),
+}
+
+local CONFIG_FILE = "DXPanel_config.txt"
+local function serializeColor(c) return c.R..","..c.G..","..c.B end
+local function deserializeColor(s) local r,g,b = s:match("([^,]+),([^,]+),([^,]+)"); return Color3.new(tonumber(r),tonumber(g),tonumber(b)) end
+
+local function configToString()
+    local lines = {}
+    for _, k in ipairs({"BoxESP","SkeletonESP","AccurateHead","NormalHead","Aimbot","ShowFov","Triggerbot","TriggerAlwaysOn","NoRecoil","NoSpread","HealthESP"}) do
+        table.insert(lines, k.."="..tostring(S[k]))
+    end
+    for _, k in ipairs({"Smoothness","AimOffset","FovRadius","TriggerDelay"}) do
+        table.insert(lines, k.."="..tostring(S[k]))
+    end
+    for _, k in ipairs({"BoxCol","SkelCol","AccCol","NormCol","HudBg","HudBar","HudTabs","HudAccent","HudFov","HealthCol"}) do
+        table.insert(lines, k.."="..serializeColor(S[k]))
+    end
+    table.insert(lines, "AimbotPart="..tostring(S.AimbotPart))
+    table.insert(lines, "AimKey="..S.AimKey.Name)
+    table.insert(lines, "TriggerKey="..S.TriggerKey.Name)
+    return table.concat(lines, "\n")
+end
+
+local function applyConfigString(data, toggleButtons)
+    for line in data:gmatch("[^\n]+") do
+        local k, v = line:match("^(.-)=(.+)$")
+        if k and v and S[k] ~= nil then
+            if v == "true" then S[k] = true
+            elseif v == "false" then S[k] = false
+            elseif tonumber(v) then S[k] = tonumber(v)
+            elseif v:match("^[%d%.]+,[%d%.]+,[%d%.]+$") then S[k] = deserializeColor(v)
+            elseif k == "AimbotPart" then S[k] = v
+            elseif k == "AimKey" then pcall(function() S[k] = Enum.UserInputType[v] or Enum.KeyCode[v] end)
+            elseif k == "TriggerKey" then pcall(function() S[k] = Enum.KeyCode[v] or Enum.UserInputType[v] end)
+            end
+        end
+    end
+    if toggleButtons then
+        for _, tb in ipairs(toggleButtons) do pcall(function()
+            local val = S[tb.k]; tb.b.Text = tb.n..": "..(val and "ON" or "OFF")
+            tb.b.BackgroundColor3 = val and S.HudAccent or Color3.fromRGB(45,45,45)
+        end) end
+    end
+end
+
+-- ── GUI ────────────────────────────────────────────────────────────────────
+local gui = Instance.new("ScreenGui"); gui.Name = "DXPanel"; gui.ResetOnSpawn = false; gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+local function create(c, p) local i = Instance.new(c); for k,v in pairs(p) do if k=="Parent" then pcall(function() i.Parent=v end) else pcall(function() i[k]=v end) end end; return i end
+local bg = create("Frame", {Parent=gui, Size=UDim2.new(0,520,0,420), Position=UDim2.new(0.5,-260,0.5,-210), BackgroundColor3=S.HudBg, Active=true})
+create("UICorner", {Parent=bg, CornerRadius=UDim.new(0,12)})
+local top = create("Frame", {Parent=bg, Size=UDim2.new(1,0,0,35), BackgroundColor3=S.HudBar})
+create("UICorner", {Parent=top, CornerRadius=UDim.new(0,12)})
+local topFill = create("Frame", {Parent=top, Size=UDim2.new(1,0,0,12), Position=UDim2.new(0,0,1,-12), BackgroundColor3=S.HudBar, BorderSizePixel=0})
+create("TextLabel", {Parent=top, Text="Dvd's Panel", Font=Enum.Font.GothamBold, TextSize=16, TextColor3=Color3.new(1,1,1), BackgroundTransparency=1, Size=UDim2.new(1,-15,1,0), Position=UDim2.new(0,15,0,0), TextXAlignment=Enum.TextXAlignment.Left})
+local tH = create("Frame", {Parent=bg, Size=UDim2.new(0,130,1,-35), Position=UDim2.new(0,0,0,35), BackgroundColor3=S.HudTabs, BorderSizePixel=0})
+create("UICorner", {Parent=tH, CornerRadius=UDim.new(0,12)})
+local tHFillR = create("Frame", {Parent=tH, Size=UDim2.new(0,12,1,0), Position=UDim2.new(1,-12,0,0), BackgroundColor3=S.HudTabs, BorderSizePixel=0})
+local tHFillT = create("Frame", {Parent=tH, Size=UDim2.new(1,0,0,12), Position=UDim2.new(0,0,0,0), BackgroundColor3=S.HudTabs, BorderSizePixel=0})
+create("Frame", {Parent=bg, Size=UDim2.new(0,1,1,-35), Position=UDim2.new(0,130,0,35), BackgroundColor3=Color3.fromRGB(40,40,40), BorderSizePixel=0})
+local pH = create("Frame", {Parent=bg, Size=UDim2.new(1,-131,1,-35), Position=UDim2.new(0,131,0,35), BackgroundTransparency=1})
+
+local tabs = {}
+local function makeTab(n, idx)
+    local btn = create("TextButton", {Parent=tH, Size=UDim2.new(1,-16,0,36), Position=UDim2.new(0,8,0,10+(idx*42)), Text=n, Font=Enum.Font.GothamMedium, TextSize=13, TextColor3=Color3.fromRGB(220,220,220), BackgroundColor3=Color3.fromRGB(35,35,35), BorderSizePixel=0})
+    create("UICorner", {Parent=btn, CornerRadius=UDim.new(0,8)})
+    local pg = create("Frame", {Parent=pH, Size=UDim2.new(1,0,1,0), BackgroundTransparency=1, Visible=false})
+    table.insert(tabs, {b=btn, p=pg})
+    btn.MouseButton1Click:Connect(function()
+        for _,v in ipairs(tabs) do v.b.BackgroundColor3=Color3.fromRGB(35,35,35); v.p.Visible=false end
+        btn.BackgroundColor3=S.HudAccent; pg.Visible=true
+    end)
+    return pg
+end
+local pAim, pVis, pMs, pCfg, pHud = makeTab("Aim",0), makeTab("Visuals",1), makeTab("Misc",2), makeTab("Config",3), makeTab("HUD",4)
+pcall(function() tabs[1].b.BackgroundColor3 = S.HudAccent; tabs[1].p.Visible = true end)
+
+local allToggleButtons = {}
+local function toggle(p, n, y, x, k)
+    local b = create("TextButton", {Parent=p, Size=UDim2.new(0.42,0,0,32), Position=UDim2.new(x,0,0,y), Text=n..": OFF", Font=Enum.Font.GothamMedium, TextSize=12, BackgroundColor3=Color3.fromRGB(45,45,45), TextColor3=Color3.new(1,1,1), BorderSizePixel=0})
+    create("UICorner", {Parent=b, CornerRadius=UDim.new(0,8)})
+    b.MouseButton1Click:Connect(function()
+        S[k]=not S[k]; b.Text=n..": "..(S[k] and "ON" or "OFF")
+        b.BackgroundColor3=S[k] and S.HudAccent or Color3.fromRGB(45,45,45)
+    end)
+    table.insert(allToggleButtons, {b=b, k=k, n=n})
+end
+local function slider(p, n, y, mi, ma, isF, k)
+    local l = create("TextLabel", {Parent=p, Text=n..": "..tostring(S[k]), Size=UDim2.new(0.9,0,0,20), Position=UDim2.new(0.05,0,0,y), Font=Enum.Font.GothamMedium, TextSize=12, TextColor3=Color3.new(1,1,1), BackgroundTransparency=1, TextXAlignment=Enum.TextXAlignment.Left})
+    local slBg = create("Frame", {Parent=p, Size=UDim2.new(0.9,0,0,10), Position=UDim2.new(0.05,0,0,y+22), BackgroundColor3=Color3.fromRGB(40,40,40)})
+    create("UICorner", {Parent=slBg, CornerRadius=UDim.new(1,0)})
+    local f = create("Frame", {Parent=slBg, Size=UDim2.new((S[k]-mi)/(ma-mi),0,1,0), BackgroundColor3=S.HudAccent})
+    create("UICorner", {Parent=f, CornerRadius=UDim.new(1,0)})
+    local d = false
+    slBg.InputBegan:Connect(function(i) if i.UserInputType==Enum.UserInputType.MouseButton1 then d=true end end)
+    table.insert(connections, UIS.InputEnded:Connect(function(i) if i.UserInputType==Enum.UserInputType.MouseButton1 then d=false end end))
+    table.insert(connections, UIS.InputChanged:Connect(function(i) if d and i.UserInputType==Enum.UserInputType.MouseMovement then local pos=math.clamp((i.Position.X-slBg.AbsolutePosition.X)/slBg.AbsoluteSize.X,0,1); f.Size=UDim2.new(pos,0,1,0); local val=mi+pos*(ma-mi); val=isF and math.floor(val*10)/10 or math.floor(val); l.Text=n..": "..tostring(val); S[k]=val end end))
+end
+-- rgbSlider with optional onChange callback called live on every mouse move
+local function rgbSlider(p, n, y, x, k, onChange)
+    local l = create("TextLabel", {Parent=p, Text=n, Size=UDim2.new(0.42,0,0,20), Position=UDim2.new(x,0,0,y), Font=Enum.Font.GothamMedium, TextSize=12, TextColor3=S[k], TextStrokeTransparency=0.5, BackgroundTransparency=1, TextXAlignment=Enum.TextXAlignment.Left})
+    local function mk(oy, comp, cCol)
+        local sb = create("Frame", {Parent=p, Size=UDim2.new(0.42,0,0,6), Position=UDim2.new(x,0,0,y+oy), BackgroundColor3=Color3.fromRGB(50,50,50)}); create("UICorner", {Parent=sb, CornerRadius=UDim.new(1,0)})
+        local val = (comp=="R") and S[k].R or (comp=="G") and S[k].G or S[k].B
+        local f = create("Frame", {Parent=sb, Size=UDim2.new(val,0,1,0), BackgroundColor3=cCol}); create("UICorner", {Parent=f, CornerRadius=UDim.new(1,0)})
+        local d = false
+        sb.InputBegan:Connect(function(i) if i.UserInputType==Enum.UserInputType.MouseButton1 then d=true end end)
+        table.insert(connections, UIS.InputEnded:Connect(function(i) if i.UserInputType==Enum.UserInputType.MouseButton1 then d=false end end))
+        table.insert(connections, UIS.InputChanged:Connect(function(i)
+            if d and i.UserInputType==Enum.UserInputType.MouseMovement then
+                local pos=math.clamp((i.Position.X-sb.AbsolutePosition.X)/sb.AbsoluteSize.X,0,1)
+                f.Size=UDim2.new(pos,0,1,0)
+                local cv=S[k]; S[k]=comp=="R" and Color3.new(pos,cv.G,cv.B) or comp=="G" and Color3.new(cv.R,pos,cv.B) or Color3.new(cv.R,cv.G,pos)
+                l.TextColor3=S[k]
+                if onChange then pcall(function() onChange(S[k]) end) end
+            end
+        end))
+    end
+    mk(22,"R",Color3.new(1,0,0)); mk(30,"G",Color3.new(0,1,0)); mk(38,"B",Color3.new(0,0,1))
+end
+local kN = {Zero="0",One="1",Two="2",Three="3",Four="4",Five="5",Six="6",Seven="7",Eight="8",Nine="9",MouseButton1="MB1",MouseButton2="MB2",LeftShift="LShift",RightShift="RShift",LeftControl="LCtrl",RightControl="RCtrl",LeftAlt="LAlt",RightAlt="RAlt",Return="Enter",Escape="Esc",Minus="-",Equals="=",LeftBracket="[",RightBracket="]",Backslash="\\",Semicolon=";",Quote="'",Comma=",",Period=".",Slash="/"}
+local function keybind(p, n, x, y, w, kName)
+    local f = create("Frame", {Parent=p, BackgroundTransparency=1, Size=UDim2.new(w,0,0,32), Position=UDim2.new(x,0,0,y)})
+    create("TextLabel", {Parent=f, Text=n..":", Size=UDim2.new(0.5,-5,1,0), Font=Enum.Font.GothamMedium, TextSize=13, TextColor3=Color3.new(1,1,1), BackgroundTransparency=1, TextXAlignment=Enum.TextXAlignment.Left})
+    local b = create("TextButton", {Parent=f, Size=UDim2.new(0.5,0,1,0), Position=UDim2.new(0.5,0,0,0), Text=kN[S[kName].Name] or S[kName].Name, Font=Enum.Font.GothamMedium, TextSize=12, BackgroundColor3=Color3.fromRGB(45,45,45), TextColor3=Color3.new(1,1,1), BorderSizePixel=0})
+    create("UICorner", {Parent=b, CornerRadius=UDim.new(0,8)})
+    local bd = false
+    b.MouseButton1Click:Connect(function() task.wait(0.1); bd=true; b.Text="..." end)
+    table.insert(connections, UIS.InputBegan:Connect(function(i) if bd then local k=i.UserInputType==Enum.UserInputType.Keyboard and i.KeyCode or i.UserInputType; if k.Name~="MouseMovement" then bd=false; S[kName]=k; b.Text=kN[k.Name] or k.Name end end end))
+end
+
+-- ── AIM TAB ────────────────────────────────────────────────────────────────
+toggle(pAim,"Enable Aim",15,0.05,"Aimbot"); toggle(pAim,"Show FOV",15,0.52,"ShowFov")
+local tgtBtn = create("TextButton", {Parent=pAim, Size=UDim2.new(0.42,0,0,32), Position=UDim2.new(0.05,0,0,60), Text="Target: Head", Font=Enum.Font.GothamMedium, TextSize=12, BackgroundColor3=Color3.fromRGB(45,45,45), TextColor3=Color3.new(1,1,1), BorderSizePixel=0}); create("UICorner", {Parent=tgtBtn, CornerRadius=UDim.new(0,8)})
+tgtBtn.MouseButton1Click:Connect(function() S.AimbotPart=S.AimbotPart=="Head" and "Torso" or S.AimbotPart=="HumanoidRootPart" and "UpperTorso" or "Head"; pcall(function() tgtBtn.Text="Target: "..S.AimbotPart end) end)
+keybind(pAim,"Aim Key",0.52,60,0.42,"AimKey")
+slider(pAim,"FOV Radius",110,10,600,false,"FovRadius"); slider(pAim,"Smoothness",170,0.1,1.0,true,"Smoothness"); slider(pAim,"Height Offset",230,-5,5,true,"AimOffset")
+
+-- ── VISUALS TAB ────────────────────────────────────────────────────────────
+toggle(pVis,"Box ESP",15,0.05,"BoxESP"); rgbSlider(pVis,"Box Color",55,0.05,"BoxCol")
+toggle(pVis,"Skeleton ESP",15,0.52,"SkeletonESP"); rgbSlider(pVis,"Skeleton Color",55,0.52,"SkelCol")
+toggle(pVis,"Dynamic Circle",115,0.05,"AccurateHead"); rgbSlider(pVis,"Circle Color",155,0.05,"AccCol")
+toggle(pVis,"Small Circle",115,0.52,"NormalHead"); rgbSlider(pVis,"Small Color",155,0.52,"NormCol")
+toggle(pVis,"Health Bar",215,0.05,"HealthESP"); rgbSlider(pVis,"Health Color",255,0.05,"HealthCol")
+
+-- ── MISC TAB ───────────────────────────────────────────────────────────────
+toggle(pMs,"Triggerbot",15,0.05,"Triggerbot")
+local tbModeBtn = create("TextButton", {Parent=pMs, Size=UDim2.new(0.42,0,0,32), Position=UDim2.new(0.52,0,0,15), Text="Mode: "..(S.TriggerAlwaysOn and "Always On" or "Hold Key"), Font=Enum.Font.GothamMedium, TextSize=12, BackgroundColor3=Color3.fromRGB(45,45,45), TextColor3=Color3.new(1,1,1), BorderSizePixel=0}); create("UICorner", {Parent=tbModeBtn, CornerRadius=UDim.new(0,8)})
+tbModeBtn.MouseButton1Click:Connect(function() S.TriggerAlwaysOn=not S.TriggerAlwaysOn; tbModeBtn.Text="Mode: "..(S.TriggerAlwaysOn and "Always On" or "Hold Key") end)
+keybind(pMs,"Trigger Key",0.05,60,0.89,"TriggerKey"); slider(pMs,"Delay (ms)",110,0,1000,false,"TriggerDelay")
+toggle(pMs,"No Recoil",170,0.05,"NoRecoil"); toggle(pMs,"No Spread",170,0.52,"NoSpread")
+
+-- ── CONFIG TAB ─────────────────────────────────────────────────────────────
+create("TextLabel", {Parent=pCfg, Text="Config", Font=Enum.Font.GothamBold, TextSize=15, TextColor3=S.HudAccent, BackgroundTransparency=1, Size=UDim2.new(1,0,0,24), Position=UDim2.new(0,0,0,10), TextXAlignment=Enum.TextXAlignment.Center})
+local statusLbl = create("TextLabel", {Parent=pCfg, Text="", Font=Enum.Font.GothamMedium, TextSize=11, TextColor3=Color3.fromRGB(0,220,100), BackgroundTransparency=1, Size=UDim2.new(0.9,0,0,18), Position=UDim2.new(0.05,0,0,368), TextXAlignment=Enum.TextXAlignment.Center})
+local function setStatus(msg, col)
+    statusLbl.Text=msg; statusLbl.TextColor3=col or Color3.fromRGB(0,220,100)
+    task.delay(4, function() pcall(function() statusLbl.Text="" end) end)
+end
+local saveBtn = create("TextButton", {Parent=pCfg, Size=UDim2.new(0.44,0,0,36), Position=UDim2.new(0.04,0,0,42), Text="💾 Save Config", Font=Enum.Font.GothamBold, TextSize=12, BackgroundColor3=S.HudAccent, TextColor3=Color3.new(1,1,1), BorderSizePixel=0})
+create("UICorner", {Parent=saveBtn, CornerRadius=UDim.new(0,8)})
+saveBtn.MouseButton1Click:Connect(function()
+    local ok,err=pcall(function() writefile(CONFIG_FILE,configToString()) end)
+    if ok then setStatus("✓ Saved! ("..CONFIG_FILE..")",Color3.fromRGB(0,220,100)) else setStatus("✗ "..tostring(err),Color3.fromRGB(255,80,80)) end
+end)
+local loadBtn = create("TextButton", {Parent=pCfg, Size=UDim2.new(0.44,0,0,36), Position=UDim2.new(0.52,0,0,42), Text="📂 Load Config", Font=Enum.Font.GothamBold, TextSize=12, BackgroundColor3=Color3.fromRGB(35,35,35), TextColor3=Color3.new(1,1,1), BorderSizePixel=0})
+create("UICorner", {Parent=loadBtn, CornerRadius=UDim.new(0,8)})
+loadBtn.MouseButton1Click:Connect(function()
+    local ok,err=pcall(function() if not isfile(CONFIG_FILE) then error("File not found") end; applyConfigString(readfile(CONFIG_FILE),allToggleButtons) end)
+    if ok then setStatus("✓ Config loaded!",Color3.fromRGB(0,220,100)) else setStatus("✗ "..tostring(err),Color3.fromRGB(255,80,80)) end
+end)
+create("Frame", {Parent=pCfg, Size=UDim2.new(0.9,0,0,1), Position=UDim2.new(0.05,0,0,90), BackgroundColor3=Color3.fromRGB(50,50,50), BorderSizePixel=0})
+create("TextLabel", {Parent=pCfg, Text="Copy/Paste Config Text", Font=Enum.Font.GothamMedium, TextSize=11, TextColor3=Color3.fromRGB(140,140,140), BackgroundTransparency=1, Size=UDim2.new(0.9,0,0,18), Position=UDim2.new(0.05,0,0,96), TextXAlignment=Enum.TextXAlignment.Left})
+local cfgBox = create("TextBox", {Parent=pCfg, Size=UDim2.new(0.9,0,0,160), Position=UDim2.new(0.05,0,0,118), Font=Enum.Font.Code, TextSize=9, BackgroundColor3=Color3.fromRGB(28,28,28), TextColor3=Color3.fromRGB(200,200,200), TextXAlignment=Enum.TextXAlignment.Left, TextYAlignment=Enum.TextYAlignment.Top, MultiLine=true, ClearTextOnFocus=false, Text="", PlaceholderText="Paste config here...", BorderSizePixel=0, TextWrapped=true})
+create("UICorner", {Parent=cfgBox, CornerRadius=UDim.new(0,6)}); create("UIStroke", {Parent=cfgBox, Color=Color3.fromRGB(55,55,55), Thickness=1})
+local exportBtn = create("TextButton", {Parent=pCfg, Size=UDim2.new(0.44,0,0,30), Position=UDim2.new(0.04,0,0,286), Text="📋 Export to Box", Font=Enum.Font.GothamMedium, TextSize=11, BackgroundColor3=Color3.fromRGB(40,40,40), TextColor3=Color3.new(1,1,1), BorderSizePixel=0})
+create("UICorner", {Parent=exportBtn, CornerRadius=UDim.new(0,6)})
+exportBtn.MouseButton1Click:Connect(function() cfgBox.Text=configToString(); setStatus("✓ Exported!",Color3.fromRGB(0,220,100)) end)
+local importBtn = create("TextButton", {Parent=pCfg, Size=UDim2.new(0.44,0,0,30), Position=UDim2.new(0.52,0,0,286), Text="📥 Import from Box", Font=Enum.Font.GothamMedium, TextSize=11, BackgroundColor3=Color3.fromRGB(50,35,0), TextColor3=Color3.new(1,1,1), BorderSizePixel=0})
+create("UICorner", {Parent=importBtn, CornerRadius=UDim.new(0,6)})
+importBtn.MouseButton1Click:Connect(function()
+    if cfgBox.Text=="" then setStatus("✗ Box is empty!",Color3.fromRGB(255,80,80)); return end
+    local ok,err=pcall(function() applyConfigString(cfgBox.Text,allToggleButtons) end)
+    if ok then setStatus("✓ Imported!",Color3.fromRGB(0,220,100)) else setStatus("✗ "..tostring(err),Color3.fromRGB(255,80,80)) end
+end)
+create("TextLabel", {Parent=pCfg, Text="File: executor/workspace/"..CONFIG_FILE, Font=Enum.Font.GothamMedium, TextSize=9, TextColor3=Color3.fromRGB(70,70,70), BackgroundTransparency=1, Size=UDim2.new(0.9,0,0,16), Position=UDim2.new(0.05,0,0,326), TextXAlignment=Enum.TextXAlignment.Center})
+create("TextLabel", {Parent=pCfg, Text="Export/Import for cross-session sharing", Font=Enum.Font.GothamMedium, TextSize=9, TextColor3=Color3.fromRGB(70,70,70), BackgroundTransparency=1, Size=UDim2.new(0.9,0,0,16), Position=UDim2.new(0.05,0,0,342), TextXAlignment=Enum.TextXAlignment.Center})
+
+-- ── HUD TAB ────────────────────────────────────────────────────────────────
+create("TextLabel", {Parent=pHud, Text="HUD Colors", Font=Enum.Font.GothamBold, TextSize=15, TextColor3=S.HudAccent, BackgroundTransparency=1, Size=UDim2.new(1,0,0,24), Position=UDim2.new(0,0,0,10), TextXAlignment=Enum.TextXAlignment.Center})
+create("TextLabel", {Parent=pHud, Text="Panel Background", Font=Enum.Font.GothamMedium, TextSize=11, TextColor3=Color3.fromRGB(160,160,160), BackgroundTransparency=1, Size=UDim2.new(0.9,0,0,16), Position=UDim2.new(0.05,0,0,40), TextXAlignment=Enum.TextXAlignment.Left})
+rgbSlider(pHud,"Panel BG",40,0.05,"HudBg",function(c)
+    pcall(function() bg.BackgroundColor3=c end)
+end)
+create("TextLabel", {Parent=pHud, Text="Top Bar", Font=Enum.Font.GothamMedium, TextSize=11, TextColor3=Color3.fromRGB(160,160,160), BackgroundTransparency=1, Size=UDim2.new(0.9,0,0,16), Position=UDim2.new(0.52,0,0,40), TextXAlignment=Enum.TextXAlignment.Left})
+rgbSlider(pHud,"Top Bar",40,0.52,"HudBar",function(c)
+    pcall(function() top.BackgroundColor3=c; topFill.BackgroundColor3=c end)
+end)
+create("TextLabel", {Parent=pHud, Text="Tab Sidebar", Font=Enum.Font.GothamMedium, TextSize=11, TextColor3=Color3.fromRGB(160,160,160), BackgroundTransparency=1, Size=UDim2.new(0.9,0,0,16), Position=UDim2.new(0.05,0,0,110), TextXAlignment=Enum.TextXAlignment.Left})
+rgbSlider(pHud,"Tab Sidebar",110,0.05,"HudTabs",function(c)
+    pcall(function() tH.BackgroundColor3=c; tHFillR.BackgroundColor3=c; tHFillT.BackgroundColor3=c end)
+end)
+create("TextLabel", {Parent=pHud, Text="Accent / Active", Font=Enum.Font.GothamMedium, TextSize=11, TextColor3=Color3.fromRGB(160,160,160), BackgroundTransparency=1, Size=UDim2.new(0.9,0,0,16), Position=UDim2.new(0.52,0,0,110), TextXAlignment=Enum.TextXAlignment.Left})
+rgbSlider(pHud,"Accent",110,0.52,"HudAccent",function(c)
+    -- Update active tab button
+    for _, t in ipairs(tabs) do if t.p.Visible then pcall(function() t.b.BackgroundColor3=c end) end end
+    -- Update all ON toggle buttons
+    for _, tb in ipairs(allToggleButtons) do if S[tb.k] then pcall(function() tb.b.BackgroundColor3=c end) end end
+end)
+create("TextLabel", {Parent=pHud, Text="FOV Circle", Font=Enum.Font.GothamMedium, TextSize=11, TextColor3=Color3.fromRGB(160,160,160), BackgroundTransparency=1, Size=UDim2.new(0.9,0,0,16), Position=UDim2.new(0.05,0,0,180), TextXAlignment=Enum.TextXAlignment.Left})
+-- FOV color slider is built after fovStroke exists, so we store a reference via a closure
+local fovColorApply = nil  -- will be set after fovStroke is created
+rgbSlider(pHud,"FOV Color",180,0.05,"HudFov",function(c)
+    if fovColorApply then fovColorApply(c) end
+end)
+
+
+
+-- ── DRAG & HIDE ────────────────────────────────────────────────────────────
+local dU, dI, dS, sPos2 = false, nil, nil, nil
+table.insert(connections, top.InputBegan:Connect(function(i) if i.UserInputType==Enum.UserInputType.MouseButton1 then dU=true; dS=i.Position; sPos2=bg.Position end end))
+table.insert(connections, top.InputChanged:Connect(function(i) if i.UserInputType==Enum.UserInputType.MouseMovement then dI=i end end))
+table.insert(connections, UIS.InputEnded:Connect(function(i) if i.UserInputType==Enum.UserInputType.MouseButton1 then dU=false end end))
+table.insert(connections, UIS.InputChanged:Connect(function(i) if i==dI and dU then local d=i.Position-dS; pcall(function() bg.Position=UDim2.new(sPos2.X.Scale,sPos2.X.Offset+d.X,sPos2.Y.Scale,sPos2.Y.Offset+d.Y) end) end end))
+table.insert(connections, UIS.InputBegan:Connect(function(i,gp) if not gp and i.KeyCode==Enum.KeyCode.K then pcall(function() bg.Visible=not bg.Visible end) end end))
+
+-- ── PARENT GUIs ────────────────────────────────────────────────────────────
+local uiParent = nil; pcall(function() uiParent = gethui and gethui() or game:GetService("CoreGui") end)
+local function cleanOldUI(pr)
+    if pr then for _,v in ipairs(pr:GetChildren()) do
+        if v.Name=="DXPanel" or v.Name=="DXFovCircle" then pcall(function() v:Destroy() end) end
+    end end
+end
+cleanOldUI(uiParent); cleanOldUI(LocalPlayer:FindFirstChild("PlayerGui"))
+pcall(function() gui.Parent=uiParent end)
+if not gui.Parent then pcall(function() gui.Parent=LocalPlayer:WaitForChild("PlayerGui") end) end
+
+-- ── FOV CIRCLE (ScreenGui) ─────────────────────────────────────────────────
+local fovGui = Instance.new("ScreenGui")
+fovGui.Name="DXFovCircle"; fovGui.ResetOnSpawn=false; fovGui.IgnoreGuiInset=true; fovGui.ZIndexBehavior=Enum.ZIndexBehavior.Sibling
+local fovFrame = Instance.new("Frame")
+fovFrame.BackgroundTransparency=1; fovFrame.BorderSizePixel=0
+fovFrame.AnchorPoint=Vector2.new(0.5,0.5); fovFrame.Position=UDim2.new(0.5,0,0.5,0)
+fovFrame.Size=UDim2.new(0,S.FovRadius*2,0,S.FovRadius*2); fovFrame.Visible=S.ShowFov; fovFrame.Parent=fovGui
+local fovCorner=Instance.new("UICorner"); fovCorner.CornerRadius=UDim.new(1,0); fovCorner.Parent=fovFrame
+local fovStroke=Instance.new("UIStroke"); fovStroke.Thickness=1.5; fovStroke.Color=S.HudFov; fovStroke.ApplyStrokeMode=Enum.ApplyStrokeMode.Border; fovStroke.Parent=fovFrame
+-- Now wire up the FOV color apply function
+fovColorApply = function(c) pcall(function() fovStroke.Color=c end) end
+pcall(function() fovGui.Parent=uiParent end)
+if not fovGui.Parent then pcall(function() fovGui.Parent=LocalPlayer:WaitForChild("PlayerGui") end) end
+
+-- ── AIMBOT / INPUT ─────────────────────────────────────────────────────────
+local isAiming, isTriggering, cTarget = false, false, nil
+local function isValid(t)
+    if not t or not t.Character then return false end
+    local h = t.Character:FindFirstChildOfClass("Humanoid")
+    if not h then return false end
+    local hp = h.Health or t.Character:GetAttribute("Health") or 0
+    return hp > 0 and t.Character:FindFirstChild(S.AimbotPart) ~= nil
+end
+table.insert(connections, UIS.InputBegan:Connect(function(i,gp)
+    local k=i.UserInputType==Enum.UserInputType.Keyboard and i.KeyCode or i.UserInputType
+    if k==S.AimKey and (not gp or k~=i.KeyCode) then isAiming=true end
+    if k==S.TriggerKey and (not gp or k~=i.KeyCode) then isTriggering=true end
+end))
+table.insert(connections, UIS.InputEnded:Connect(function(i)
+    local k=i.UserInputType==Enum.UserInputType.Keyboard and i.KeyCode or i.UserInputType
+    if k==S.AimKey then isAiming=false; cTarget=nil end
+    if k==S.TriggerKey then isTriggering=false end
+end))
+
+-- ── ESP ────────────────────────────────────────────────────────────────────
+local eD, aD = {}, {}; getgenv().XBoxESP, getgenv().XAdvESP = eD, aD
+local BONES = {{"Head","UpperTorso"},{"UpperTorso","LowerTorso"},{"UpperTorso","LeftUpperArm"},{"LeftUpperArm","LeftLowerArm"},{"LeftLowerArm","LeftHand"},{"UpperTorso","RightUpperArm"},{"RightUpperArm","RightLowerArm"},{"RightLowerArm","RightHand"},{"LowerTorso","LeftUpperLeg"},{"LeftUpperLeg","LeftLowerLeg"},{"LeftLowerLeg","LeftFoot"},{"LowerTorso","RightUpperLeg"},{"RightUpperLeg","RightLowerLeg"},{"RightLowerLeg","RightFoot"},{"Head","Torso"},{"Torso","Left Arm"},{"Torso","Right Arm"},{"Torso","Left Leg"},{"Torso","Right Leg"}}
+local function buildESP(p)
+    if not Drawing then return end
+    local L={} for i=1,4 do pcall(function() L[i]=Drawing.new("Line"); L[i].Thickness=2; L[i].Visible=false end) end; eD[p]={L=L}
+    local B={} for i=1,#BONES do pcall(function() B[i]=Drawing.new("Line"); B[i].Thickness=1.5; B[i].Visible=false end) end
+    local A, N; pcall(function() A=Drawing.new("Circle"); A.Thickness=1.5; A.NumSides=64; N=Drawing.new("Circle"); N.Thickness=1.5; N.NumSides=64 end)
+    local HB, HF; pcall(function() 
+        HB=Drawing.new("Square"); HB.Thickness=1; HB.Filled=false; HB.Visible=false; HB.ZIndex=1
+        HF=Drawing.new("Square"); HF.Thickness=0; HF.Filled=true; HF.Visible=false; HF.ZIndex=2
+    end)
+    aD[p]={L=B,A=A,N=N,HB=HB,HF=HF}
+end
+if Drawing then
+    for _,p in pairs(Players:GetPlayers()) do if p~=LocalPlayer then buildESP(p) end end
+    table.insert(connections, Players.PlayerAdded:Connect(function(p) if p~=LocalPlayer then buildESP(p) end end))
+    table.insert(connections, Players.PlayerRemoving:Connect(function(p)
+        pcall(function() if eD[p] then for _,l in pairs(eD[p].L) do if l then l:Remove() end end; eD[p]=nil end end)
+        pcall(function() if aD[p] then for _,l in pairs(aD[p].L) do if l then l:Remove() end end; if aD[p].A then aD[p].A:Remove() end; if aD[p].N then aD[p].N:Remove() end; if aD[p].HB then aD[p].HB:Remove() end; if aD[p].HF then aD[p].HF:Remove() end; aD[p]=nil end end)
+    end))
+end
+
+local function getSpectatedPlayer()
+    local Cam = workspace.CurrentCamera
+    if not Cam then return nil end
+    local s = Cam.CameraSubject
+    if s and s:IsA("BasePart") and s.Parent:FindFirstChildOfClass("Humanoid") then
+        return Players:GetPlayerFromCharacter(s.Parent)
+    elseif s and s:IsA("Humanoid") and s.Parent then
+        return Players:GetPlayerFromCharacter(s.Parent)
+    end
+    return nil
+end
+
+local rX, rY, tbDelay = 0, 0, 0
+local mouse = LocalPlayer:GetMouse()
+
+-- ── RENDER STEP ────────────────────────────────────────────────────────────
+pcall(function() RunService:BindToRenderStep("DXAimbotLock", 205, function(deltaTime)
+    local Cam = workspace.CurrentCamera; if not Cam then return end
+
+    -- FOV circle
+    pcall(function() fovFrame.Size=UDim2.new(0,S.FovRadius*2,0,S.FovRadius*2); fovFrame.Visible=S.ShowFov end)
+
+    -- Triggerbot
+    if S.Triggerbot and (S.TriggerAlwaysOn or isTriggering) and tick()-tbDelay>(S.TriggerDelay/1000) then
+        local target=mouse.Target
+        if target then
+            local char=target.Parent
+            if char and not char:FindFirstChildOfClass("Humanoid") then char=char.Parent end
+            if char and char:IsA("Model") and char:FindFirstChildOfClass("Humanoid") then
+                local p=Players:GetPlayerFromCharacter(char)
+                if p and p~=LocalPlayer and isValid(p) then
+                    if mouse1click then mouse1click(); tbDelay=tick() end
+                end
+            end
+        end
+    end
+
+    -- Aimbot
+    if S.Aimbot and isAiming then
+        if not isValid(cTarget) then
+            local sDist,cCen=S.FovRadius,Cam.ViewportSize/2
+            for _,p in pairs(Players:GetPlayers()) do
+                if p~=LocalPlayer and isValid(p) then
+                    local pS,oS=Cam:WorldToViewportPoint(p.Character[S.AimbotPart].Position)
+                    if oS then local dist=(Vector2.new(pS.X,pS.Y)-cCen).Magnitude; if dist<=sDist then cTarget,sDist=p,dist end end
+                end
+            end
+        end
+        if cTarget then
+            local tPos=cTarget.Character[S.AimbotPart].Position+Vector3.new(0,S.AimOffset,0)
+            local sPos,onScreen=Cam:WorldToViewportPoint(tPos)
+            if onScreen then
+                if mousemoverel then
+                    local sm=(1.1-S.Smoothness)*20*deltaTime
+                    local rawX=(sPos.X-Cam.ViewportSize.X/2)*sm+rX; local rawY=(sPos.Y-Cam.ViewportSize.Y/2)*sm+rY
+                    local mX,mY=math.floor(rawX),math.floor(rawY); rX,rY=rawX-mX,rawY-mY
+                    if mX~=0 or mY~=0 then mousemoverel(mX,mY) end
+                else Cam.CFrame=Cam.CFrame:Lerp(CFrame.lookAt(Cam.CFrame.Position,tPos),(1.1-S.Smoothness)*10*deltaTime) end
+            end
+        end
+    else rX,rY=0,0 end
+
+    -- ESP
+    local spectated = getSpectatedPlayer()
+    for p, d in pairs(eD) do
+        local ch = p.Character
+        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+        local sD = aD[p]
+        local isAlive = isValid(p)
+
+        if hrp and isAlive and p ~= spectated then
+            local hd = ch:FindFirstChild("Head") or hrp
+            local tP, tO = Cam:WorldToViewportPoint(hd.Position + Vector3.new(0, (hd.Size and hd.Size.Y or 1) / 2 + 0.5, 0))
+            local bP, bO = Cam:WorldToViewportPoint(hrp.Position - Vector3.new(0, 3, 0))
+
+            -- Box ESP
+            if S.BoxESP and tO and bO then
+                local w = math.abs(tP.Y - bP.Y) * 0.65
+                local hV = Cam:WorldToViewportPoint(hrp.Position)
+                local w2 = w / 2
+                local xs = {hV.X - w2, hV.X + w2, hV.X + w2, hV.X - w2}
+                local ys = {tP.Y, tP.Y, bP.Y, bP.Y}
+                for i = 1, 4 do
+                    if d.L[i] then
+                        pcall(function()
+                            d.L[i].Color = S.BoxCol
+                            d.L[i].From = Vector2.new(xs[i], ys[i])
+                            d.L[i].To = Vector2.new(xs[(i % 4) + 1], ys[(i % 4) + 1])
+                            d.L[i].Visible = true
+                        end)
+                    end
+                end
+            else
+                for _, l in pairs(d.L) do if l then pcall(function() l.Visible = false end) end end
+            end
+
+            if sD then
+                -- Skeleton ESP
+                if S.SkeletonESP then
+                    for i, bn in ipairs(BONES) do
+                        if sD.L[i] then
+                            local p1, p2 = ch:FindFirstChild(bn[1]), ch:FindFirstChild(bn[2])
+                            if p1 and p2 then
+                                local sp1, o1 = Cam:WorldToViewportPoint(p1.Position - (p1 == hd and Vector3.new(0, (hd.Size and hd.Size.Y or 1) / 2, 0) or Vector3.new()))
+                                local sp2, o2 = Cam:WorldToViewportPoint(p2.Position - (p2 == hd and Vector3.new(0, (hd.Size and hd.Size.Y or 1) / 2, 0) or Vector3.new()))
+                                if o1 and o2 then
+                                    pcall(function()
+                                        sD.L[i].Color = S.SkelCol
+                                        sD.L[i].From = Vector2.new(sp1.X, sp1.Y)
+                                        sD.L[i].To = Vector2.new(sp2.X, sp2.Y)
+                                        sD.L[i].Visible = true
+                                    end)
+                                else
+                                    pcall(function() sD.L[i].Visible = false end)
+                                end
+                            else
+                                pcall(function() sD.L[i].Visible = false end)
+                            end
+                        end
+                    end
+                else
+                    for _, l in pairs(sD.L) do if l then pcall(function() l.Visible = false end) end end
+                end
+
+                -- Head Circles
+                local hdP, hdO = Cam:WorldToViewportPoint(hd.Position)
+                if hdO and (S.AccurateHead or S.NormalHead) then
+                    local dR = math.abs(hdP.Y - Cam:WorldToViewportPoint(hd.Position + Vector3.new(0, (hd.Size and hd.Size.Y or 1) / 2, 0)).Y)
+                    if S.AccurateHead and sD.A then pcall(function() sD.A.Color = S.AccCol; sD.A.Radius = dR * 1.05; sD.A.Position = Vector2.new(hdP.X, hdP.Y); sD.A.Visible = true end) else if sD.A then pcall(function() sD.A.Visible = false end) end end
+                    if S.NormalHead and sD.N then pcall(function() sD.N.Color = S.NormCol; sD.N.Radius = dR * 0.75; sD.N.Position = Vector2.new(hdP.X, hdP.Y); sD.N.Visible = true end) else if sD.N then pcall(function() sD.N.Visible = false end) end end
+                else
+                    if sD.A then pcall(function() sD.A.Visible = false end) end
+                    if sD.N then pcall(function() sD.N.Visible = false end) end
+                end
+
+                -- Health Bar ESP
+                if S.HealthESP and tO and bO then
+                    local hum = ch:FindFirstChildOfClass("Humanoid")
+                    if hum and sD.HB and sD.HF then
+                        local w = math.abs(tP.Y - bP.Y) * 0.65
+                        local hV = Cam:WorldToViewportPoint(hrp.Position)
+                        local barHeight = math.abs(tP.Y - bP.Y)
+                        local barWidth = 1
+                        local barX = hV.X - (w / 2) - 4
+
+                        local curH = hum.Health or ch:GetAttribute("Health") or 0
+                        local maxH = hum.MaxHealth or ch:GetAttribute("MaxHealth") or 100
+                        if maxH <= 0 then maxH = 100 end
+                        local health = math.clamp(curH / maxH, 0, 1)
+
+                        pcall(function()
+                            sD.HB.Visible = false
+
+                            sD.HF.Color = S.HealthCol
+                            sD.HF.Size = Vector2.new(barWidth, barHeight * health)
+                            sD.HF.Position = Vector2.new(barX, bP.Y - (barHeight * health))
+                            sD.HF.Visible = health > 0
+                        end)
+                    end
+                else
+                    if sD.HB then pcall(function() sD.HB.Visible = false end) end
+                    if sD.HF then pcall(function() sD.HF.Visible = false end) end
+                end
+            end
+        else
+            for _,l in pairs(d.L) do if l then pcall(function() l.Visible=false end) end end
+            if aD[p] then 
+                for _,l in pairs(aD[p].L) do if l then pcall(function() l.Visible=false end) end end
+                if aD[p].A then pcall(function() aD[p].A.Visible=false end) end
+                if aD[p].N then pcall(function() aD[p].N.Visible=false end) end
+                if aD[p].HB then pcall(function() aD[p].HB.Visible = false end) end
+                if aD[p].HF then pcall(function() aD[p].HF.Visible = false end) end
+            end
+        end
+    end
+end) end)
